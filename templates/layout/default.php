@@ -309,6 +309,14 @@
                             </a>
                         </li>
                         <?php endif; ?>
+                        <?php if ($this->Permisos->tiene('Productos', 'reporteStock')): ?>
+                        <li class="nav-item">
+                            <a href="<?= $this->Url->build(['controller' => 'Productos', 'action' => 'reporteStock']) ?>" class="nav-link">
+                                <i class="far fa-circle nav-icon"></i>
+                                <p>Reporte de Stock</p>
+                            </a>
+                        </li>
+                        <?php endif; ?>
                         <?php if ($this->Permisos->tiene('CategoriasProductos', 'index')): ?>
                         <li class="nav-item">
                             <a href="<?= $this->Url->build(['controller' => 'CategoriasProductos', 'action' => 'index']) ?>" class="nav-link">

@@ -21,6 +21,13 @@ $puedeEditarExternos = in_array($caja->estado, ['ABIERTA', 'PAUSADA'], true) || 
                 Exportar PDF<?= $caja->estado !== 'CERRADA' ? ' (parcial)' : '' ?>
             </a>
 
+            <a href="<?= $this->Url->build(['action' => 'excel', $caja->id]) ?>"
+               class="btn btn-outline-success"
+               <?= $caja->estado !== 'CERRADA' ? 'title="Reporte parcial: la caja aún no está cerrada"' : '' ?>>
+                <i class="fas fa-file-excel me-1"></i>
+                Exportar Excel<?= $caja->estado !== 'CERRADA' ? ' (parcial)' : '' ?>
+            </a>
+
             <a href="<?= $this->Url->build(['action' => 'index']) ?>"
                class="btn btn-outline-secondary">
 

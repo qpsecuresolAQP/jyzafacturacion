@@ -242,6 +242,146 @@ class ProductosController extends AppController
         return $this->redirect(['action' => 'index']);
     }
 
+    /**
+     * Reporte de stock: todos los productos con lo que aún queda disponible
+     * (stock de lotes no vencidos), lo vencido y su valor a precio de compra.
+     * Filtros: categoría, situación del stock, estado del producto y nombre.
+     */
+    public function reporteStock()
+    {
+        $categoriaId = (int) $this->request->getQuery('categoria_id', 0);
+        $situacion = (string) $this->request->getQuery('situacion', 'todos');
+        $estado = (string) $this->request->getQuery('estado', 'activos');
+        $busqueda = trim((string) $this->request->getQuery('q', ''));
+
+        $query = $this->Productos->find()
+            ->contain(['CategoriasProductos'])
+            ->orderBy(['CategoriasProductos.nombre' => 'ASC', 'Productos.nombre' => 'ASC']);
+
+        if ($estado === 'activos') {
+            $query->where(['Productos.estado' => 1]);
+        } elseif ($estado === 'inactivos') {
+            $query->where(['Productos.estado' => 0]);
+        }
+        if ($categoriaId > 0) {
+            $query->where(['Productos.categoria_producto_id' => $categoriaId]);
+        }
+        if ($busqueda !== '') {
+            $like = '%' . mb_strtolower($busqueda) . '%';
+            $query->where(['OR' => [
+                'LOWER(Productos.nombre) LIKE' => $like,
+                'LOWER(Productos.codigo) LIKE' => $like,
+            ]]);
+        }
+
+        $productos = $query->all()->toList();
+        $vigentes = $this->fetchTable('ProductoLotes')->stockVigentePorProducto(
+            array_map(fn($p) => (int) $p->id, $productos)
+        );
+
+        $filas = [];
+        $totales = ['productos' => 0, 'disponible' => 0.0, 'vencido' => 0.0, 'valor' => 0.0, 'agotados' => 0, 'bajos' => 0];
+
+        foreach ($productos as $p) {
+            $disponible = $vigentes[$p->id] ?? 0.0;
+            $vencido = max(0.0, round((float) $p->stock - $disponible, 2));
+            $minimo = (float) $p->stock_minimo;
+
+            if ($disponible <= 0) {
+                $sit = 'agotado';
+            } elseif ($minimo > 0 && $disponible <= $minimo) {
+                $sit = 'bajo';
+            } else {
+                $sit = 'disponible';
+            }
+
+            if ($situacion !== 'todos' && $situacion !== $sit) {
+                continue;
+            }
+
+            $valor = round($disponible * (float) $p->precio_compra, 2);
+            $filas[] = [
+                'id' => $p->id,
+                'codigo' => $p->codigo,
+                'nombre' => $p->nombre,
+                'categoria' => $p->categorias_producto->nombre ?? '-',
+                'unidad' => $p->unidad,
+                'disponible' => $disponible,
+                'vencido' => $vencido,
+                'minimo' => $minimo,
+                'precio_compra' => (float) $p->precio_compra,
+                'precio' => (float) $p->precio,
+                'valor' => $valor,
+                'situacion' => $sit,
+                'activo' => (bool) $p->estado,
+            ];
+
+            $totales['productos']++;
+            $totales['disponible'] += $disponible;
+            $totales['vencido'] += $vencido;
+            $totales['valor'] += $valor;
+            $totales['agotados'] += $sit === 'agotado' ? 1 : 0;
+            $totales['bajos'] += $sit === 'bajo' ? 1 : 0;
+        }
+
+        if ($this->request->getQuery('export') === 'excel') {
+            return $this->exportarReporteStockExcel($filas, $totales);
+        }
+
+        $categorias = $this->Productos->CategoriasProductos
+            ->find('list', keyField: 'id', valueField: 'nombre')
+            ->orderBy(['nombre' => 'ASC'])
+            ->toArray();
+
+        $this->set(compact('filas', 'totales', 'categorias', 'categoriaId', 'situacion', 'estado', 'busqueda'));
+    }
+
+    private function exportarReporteStockExcel(array $filas, array $totales)
+    {
+        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Stock');
+
+        $sheet->setCellValue('A1', 'Reporte de stock de productos - ' . date('d/m/Y H:i'));
+        $sheet->getStyle('A1')->getFont()->setBold(true);
+        $headers = ['Código', 'Producto', 'Categoría', 'Unidad', 'Stock disponible', 'Stock vencido', 'Stock mínimo',
+            'Situación', 'P. compra', 'P. venta', 'Valor (a P. compra)', 'Estado'];
+        $sheet->fromArray($headers, null, 'A3');
+        $sheet->getStyle('A3:L3')->getFont()->setBold(true);
+        $sheet->getStyle('A3:L3')->getFill()
+            ->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)
+            ->getStartColor()->setARGB('FF0DCAF0');
+
+        $situaciones = ['disponible' => 'Disponible', 'bajo' => 'Stock bajo', 'agotado' => 'Agotado'];
+        $row = 4;
+        foreach ($filas as $f) {
+            $sheet->fromArray([
+                $f['codigo'] ?: '-', $f['nombre'], $f['categoria'], $f['unidad'],
+                $f['disponible'], $f['vencido'], $f['minimo'], $situaciones[$f['situacion']],
+                $f['precio_compra'], $f['precio'], $f['valor'], $f['activo'] ? 'Activo' : 'Inactivo',
+            ], null, "A{$row}");
+            $row++;
+        }
+
+        $sheet->fromArray(['', 'TOTAL', $totales['productos'] . ' productos', '', round($totales['disponible'], 2),
+            round($totales['vencido'], 2), '', '', '', '', round($totales['valor'], 2), ''], null, "A{$row}");
+        $sheet->getStyle("A{$row}:L{$row}")->getFont()->setBold(true);
+
+        foreach (range('A', 'L') as $col) {
+            $sheet->getColumnDimension($col)->setAutoSize(true);
+        }
+
+        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
+        $tmpFile = tempnam(sys_get_temp_dir(), 'xlsx');
+        $writer->save($tmpFile);
+
+        return $this->response->withFile($tmpFile, [
+            'download' => true,
+            'name' => 'Stock_productos_' . date('Y-m-d') . '.xlsx',
+            'delete' => true,
+        ])->withType('xlsx');
+    }
+
     public function buscar()
 {
     $this->request->allowMethod(['get']);

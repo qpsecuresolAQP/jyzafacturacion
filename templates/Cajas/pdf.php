@@ -422,25 +422,58 @@ $numeroDocumento = 'CAJA-' . $caja->codigo . '-' . ($caja->fecha?->format('Ymd')
     <?php if (!empty($caja->caja_movimientos)): ?>
         <div class="section">
             <div class="section-title"> MOVIMIENTOS DE CAJA</div>
+            <?php
+            $tiposComprobante = ['03' => 'Boleta', '01' => 'Factura', 'RI' => 'Nota de venta'];
+            $movimientosOrdenados = $caja->caja_movimientos;
+            usort($movimientosOrdenados, fn($a, $b) => [$a->created, $a->id] <=> [$b->created, $b->id]);
+            $totalMovimientos = 0.0;
+            ?>
             <table class="summary-table">
                 <thead>
                     <tr>
-                        <th style="width: 35%;">Descripción</th>
-                        <th style="width: 20%;">Método Pago</th>
-                        <th style="width: 20%;">Fecha</th>
-                        <th style="width: 25%; text-align: right;">Monto Recibido</th>
+                        <th style="width: 11%;">Fecha</th>
+                        <th style="width: 23%;">Comprobante</th>
+                        <th style="width: 36%;">Cliente</th>
+                        <th style="width: 13%;">Método</th>
+                        <th style="width: 17%; text-align: right;">Monto</th>
                     </tr>
                 </thead>
                 <tbody>
-                    <?php foreach ($caja->caja_movimientos as $mov): ?>
-                        <tr>
-                            <td><?= h($mov->descripcion ?? ($mov->invoice->numero_documento ?? 'Movimiento')) ?></td>
+                    <?php foreach ($movimientosOrdenados as $mov): ?>
+                        <?php
+                        $inv = $mov->invoice;
+                        $anulado = $inv && $inv->estado === 'ANULADO';
+                        if (!$anulado) {
+                            $totalMovimientos += (float)$mov->monto_recibido;
+                        }
+                        ?>
+                        <tr<?= $anulado ? ' style="color: #999;"' : '' ?>>
+                            <td><?= h($mov->created?->format('d/m H:i') ?? '-') ?></td>
+                            <td>
+                                <?php if ($inv): ?>
+                                    <?= h($tiposComprobante[$inv->tipo_doc] ?? $inv->tipo_doc) ?>
+                                    <strong><?= h(($inv->serie ?: 'NV') . '-' . ($inv->correlativo ?: $inv->id)) ?></strong>
+                                    <?php if (($inv->forma_pago ?? 'CONTADO') === 'CREDITO'): ?><br><small>(pago de cuota)</small><?php endif; ?>
+                                    <?php if ($anulado): ?><br><small style="color: #c00;">ANULADO (no suma)</small><?php endif; ?>
+                                <?php else: ?>
+                                    Movimiento
+                                <?php endif; ?>
+                            </td>
+                            <td>
+                                <?= h($inv->cliente_nombre ?? '-') ?>
+                                <?php if (!empty($inv->cliente_numero)): ?><br><small><?= h($inv->cliente_numero) ?></small><?php endif; ?>
+                            </td>
                             <td><?= h($mov->metodo_pago) ?></td>
-                            <td><?= h($mov->created?->format('d/m/Y H:i') ?? 'N/A') ?></td>
                             <td class="text-right">S/ <?= number_format((float)$mov->monto_recibido, 2) ?></td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
+                <tfoot>
+                    <tr>
+                        <td colspan="4">TOTAL COBRADO EN COMPROBANTES (sin anulados) — <?= count($movimientosOrdenados) ?> movimiento(s)</td>
+                        <td class="text-right">S/ <?= number_format($totalMovimientos, 2) ?></td>
+                    </tr>
+                </tfoot>
             </table>
         </div>
     <?php endif; ?>

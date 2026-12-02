@@ -60,6 +60,10 @@
             <?php endif; ?>
         <?= $this->Form->end() ?>
 
+        <?php if ($this->Permisos->tiene('Productos', 'reporteStock')): ?>
+            <?= $this->Html->link('<i class="fas fa-boxes"></i> Reporte de Stock', ['action' => 'reporteStock'], ['escape' => false, 'class' => 'btn btn-outline-success']) ?>
+        <?php endif; ?>
+
         <!-- Botón Agregar (solo si tiene permiso) -->
         <?php if ($this->Permisos->tiene('Productos', 'add')): ?>
             <?= $this->Html->link(__('Añadir Producto'), ['action' => 'add'], ['class' => 'btn btn-info openModal']) ?>

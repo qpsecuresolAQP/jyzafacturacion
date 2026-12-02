@@ -438,6 +438,168 @@ $this->set(compact(
             ->withStringBody($pdfOutput);
     }
 
+    /**
+     * Mismo reporte que el PDF, en Excel: resumen, movimientos (comprobante y
+     * cliente), ingresos/egresos externos y reembolsos, en hojas separadas.
+     */
+    public function excel($id)
+    {
+        $this->request->allowMethod(['get']);
+
+        $caja = $this->Cajas->get($id, contain: ['Users', 'CajaMovimientos' => ['Invoices']]);
+        $t = $this->calcularTotalesCaja($caja);
+
+        $totalDenominaciones = fn(string $tipo) => (float) $this->fetchTable('CajaDenominaciones')->find()
+            ->where(['caja_id' => $caja->id, 'tipo_movimiento' => $tipo])
+            ->all()->sumOf('subtotal');
+
+        $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
+        $titulo = 'Caja ' . $caja->nombre . ' (' . $caja->codigo . ') - ' . ($caja->fecha?->format('d/m/Y') ?? '')
+            . ' - ' . $caja->estado . ($caja->estado !== 'CERRADA' ? ' (reporte parcial)' : '');
+
+        $encabezado = function ($sheet, int $fila, array $headers) {
+            $sheet->fromArray($headers, null, "A{$fila}");
+            $ultima = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex(count($headers));
+            $sheet->getStyle("A{$fila}:{$ultima}{$fila}")->getFont()->setBold(true);
+            $sheet->getStyle("A{$fila}:{$ultima}{$fila}")->getFill()
+                ->setFillType(\PhpOffice\PhpSpreadsheet\Style\Fill::FILL_SOLID)
+                ->getStartColor()->setARGB('FF0DCAF0');
+        };
+        $negrita = fn($sheet, string $rango) => $sheet->getStyle($rango)->getFont()->setBold(true);
+        $autoAncho = function ($sheet, string $hasta) {
+            foreach (range('A', $hasta) as $col) {
+                $sheet->getColumnDimension($col)->setAutoSize(true);
+            }
+        };
+
+        // Hoja 1: resumen
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Resumen');
+        $sheet->setCellValue('A1', $titulo);
+        $negrita($sheet, 'A1');
+        $sheet->fromArray([
+            ['Usuario', $caja->user->username ?? '-'],
+            ['Apertura', $caja->created?->format('d/m/Y H:i') ?? '-'],
+            ['Estado', $caja->estado],
+        ], null, 'A2');
+
+        $encabezado($sheet, 6, ['Método', 'Ingresos', 'Egresos', 'Saldo']);
+        $fila = 7;
+        foreach ($t['resumenMetodos'] as $clave => $m) {
+            if ($clave !== 'EFECTIVO' && $m['ingresos'] == 0 && $m['egresos'] == 0) {
+                continue;
+            }
+            $sheet->fromArray([$m['nombre'], $m['ingresos'], $m['egresos'], $m['saldo']], null, "A{$fila}");
+            $fila++;
+        }
+        $sheet->fromArray(['TOTAL', $t['totalGeneralIngresos'], round($t['totalGeneralIngresos'] - $t['totalGeneral'], 2), $t['totalGeneral']], null, "A{$fila}");
+        $negrita($sheet, "A{$fila}:D{$fila}");
+
+        $fila += 2;
+        $encabezado($sheet, $fila, ['Resumen final', 'Monto']);
+        $fila++;
+        $sheet->fromArray([
+            ['Monto inicial', (float) $caja->monto_inicial],
+            ['Total apertura (denominaciones)', $totalDenominaciones('APERTURA')],
+            ['+ Ventas cobradas en efectivo (sin anuladas)', $t['ventasEfectivo']],
+            ['+ Ingresos externos en efectivo', $t['ingresosExternosEfectivo']],
+            ['- Gastos en efectivo', $t['gastosEfectivo']],
+            ['Reembolsos por anulación (informativo, ya excluidos)', $t['totalReembolsosAnulacion']],
+            ['EFECTIVO ESPERADO EN CAJA', $t['efectivoEsperadoEnCaja']],
+            ['Efectivo contado al cierre', $caja->estado === 'CERRADA' ? $totalDenominaciones('CIERRE') : 'Pendiente'],
+            ['TOTAL ESPERADO (todos los métodos)', $t['totalEsperadoGeneral']],
+        ], null, "A{$fila}");
+        $negrita($sheet, 'A' . ($fila + 6) . ':B' . ($fila + 6));
+        $sheet->getStyle('B7:D' . ($fila + 8))->getNumberFormat()->setFormatCode('#,##0.00');
+        $autoAncho($sheet, 'D');
+
+        // Hoja 2: movimientos (cobros de comprobantes)
+        $sheet = $spreadsheet->createSheet();
+        $sheet->setTitle('Movimientos');
+        $sheet->setCellValue('A1', $titulo);
+        $negrita($sheet, 'A1');
+        $encabezado($sheet, 3, ['Fecha', 'Tipo', 'Comprobante', 'Cliente', 'Documento', 'Método', 'Monto', 'Estado', 'Observación']);
+        $tipos = ['03' => 'Boleta', '01' => 'Factura', 'RI' => 'Nota de venta'];
+        $movimientos = $caja->caja_movimientos;
+        usort($movimientos, fn($a, $b) => [$a->created, $a->id] <=> [$b->created, $b->id]);
+        $fila = 4;
+        $total = 0.0;
+        foreach ($movimientos as $mov) {
+            $inv = $mov->invoice;
+            $anulado = $inv && $inv->estado === 'ANULADO';
+            if (!$anulado) {
+                $total += (float) $mov->monto_recibido;
+            }
+            $sheet->fromArray([
+                $mov->created?->format('d/m/Y H:i') ?? '-',
+                $inv ? ($tipos[$inv->tipo_doc] ?? $inv->tipo_doc) : 'Movimiento',
+                $inv ? (($inv->serie ?: 'NV') . '-' . ($inv->correlativo ?: $inv->id)) : '-',
+                $inv->cliente_nombre ?? '-',
+                $inv->cliente_numero ?? '-',
+                $mov->metodo_pago,
+                (float) $mov->monto_recibido,
+                $inv->estado ?? '-',
+                trim(($anulado ? 'Anulado (no suma) ' : '') . (($inv->forma_pago ?? 'CONTADO') === 'CREDITO' ? 'Pago de cuota' : '')),
+            ], null, "A{$fila}");
+            if ($anulado) {
+                $sheet->getStyle("A{$fila}:I{$fila}")->getFont()->getColor()->setARGB('FF999999');
+            }
+            $fila++;
+        }
+        $sheet->fromArray(['TOTAL (sin anulados)', '', '', count($movimientos) . ' movimiento(s)', '', '', $total], null, "A{$fila}");
+        $negrita($sheet, "A{$fila}:I{$fila}");
+        $sheet->getStyle("G4:G{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
+        $autoAncho($sheet, 'I');
+
+        // Hoja 3: ingresos/egresos externos y reembolsos por anulación
+        $sheet = $spreadsheet->createSheet();
+        $sheet->setTitle('Ingresos y egresos');
+        $sheet->setCellValue('A1', $titulo);
+        $negrita($sheet, 'A1');
+        $fila = 3;
+        $secciones = [
+            'INGRESOS EXTERNOS' => $t['ingresosExternos'],
+            'EGRESOS EXTERNOS (GASTOS)' => $t['egresosExternos'],
+            'REEMBOLSOS POR ANULACIÓN' => $t['reembolsosAnulacion'],
+        ];
+        foreach ($secciones as $nombre => $registros) {
+            $sheet->setCellValue("A{$fila}", $nombre);
+            $negrita($sheet, "A{$fila}");
+            $fila++;
+            $encabezado($sheet, $fila, ['Fecha', 'Descripción', 'Método', 'Monto']);
+            $fila++;
+            $inicio = $fila;
+            $suma = 0.0;
+            foreach ($registros as $r) {
+                $sheet->fromArray([
+                    $r->created?->format('d/m/Y H:i') ?? '-', $r->descripcion, strtoupper($r->metodo_pago ?? 'EFECTIVO'), (float) $r->monto,
+                ], null, "A{$fila}");
+                $suma += (float) $r->monto;
+                $fila++;
+            }
+            if ($fila === $inicio) {
+                $sheet->setCellValue("A{$fila}", 'Sin registros');
+                $fila++;
+            }
+            $sheet->fromArray(['TOTAL', '', '', $suma], null, "A{$fila}");
+            $negrita($sheet, "A{$fila}:D{$fila}");
+            $sheet->getStyle("D{$inicio}:D{$fila}")->getNumberFormat()->setFormatCode('#,##0.00');
+            $fila += 2;
+        }
+        $autoAncho($sheet, 'D');
+
+        $spreadsheet->setActiveSheetIndex(0);
+        $writer = new \PhpOffice\PhpSpreadsheet\Writer\Xlsx($spreadsheet);
+        $tmpFile = tempnam(sys_get_temp_dir(), 'xlsx');
+        $writer->save($tmpFile);
+
+        return $this->response->withFile($tmpFile, [
+            'download' => true,
+            'name' => 'Caja_' . $caja->codigo . '_' . ($caja->fecha?->format('Ymd') ?? date('Ymd')) . '.xlsx',
+            'delete' => true,
+        ])->withType('xlsx');
+    }
+
     public function pausar($id)
     {
         $this->request->allowMethod(['post']);
