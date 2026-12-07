@@ -1,5 +1,8 @@
 services:
   app:
+    build:
+      context: .
+      dockerfile: Dockerfile
     image: jyzafacturacion-app:latest
     container_name: jyzafacturacion_app
     restart: unless-stopped
